@@ -1,6 +1,9 @@
-# PRD: Bitso Price Alerts (v1.0 draft)
+# PRD: Bitso Price Alerts (v1.1)
 
 > **Evidence status:** every user insight here is a hypothesis. No research with real users yet. Data comes from Bitso's public API only. No credentials or personal data in this repository.
+
+## Status (v0.4)
+Built and working locally: live XRP/MXN price from Bitso, rise/fall target alerts (one per crossing), Telegram delivery, guided setup, and background run on macOS. See the [changelog](../../CHANGELOG.md) and [lessons learned](lessons-learned.md). Next candidates: bot that answers chat commands, more markets, measuring baseline metrics.
 
 ## 1. Problem and context
 I want to know when a cryptocurrency reaches certain prices on Bitso and be notified through Telegram. Today that means checking an app repeatedly and risking missing the moment.
