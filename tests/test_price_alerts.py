@@ -97,5 +97,58 @@ class E2(unittest.TestCase):
                 pa.load_config(f(bad))
 
 
+class E3(unittest.TestCase):
+    SECRET = "123456:SECRET-TOKEN"
+
+    def rec_opener(self, calls, reply=None):
+        def op(req, timeout=None):
+            calls.append((req.full_url, req.data))
+            return FakeResp(json.dumps(reply or {"ok": True, "result": []}).encode())
+        return op
+
+    def test_alert_is_sent_to_telegram(self):  # E3-US1
+        calls, out = [], []
+        n = pa.make_notifier({"TELEGRAM_BOT_TOKEN": self.SECRET, "TELEGRAM_CHAT_ID": "42"},
+                             opener=self.rec_opener(calls), out=out.append)
+        n("ALERT XRP/MXN up")
+        self.assertEqual(out, ["ALERT XRP/MXN up"])
+        url, data = calls[0]
+        self.assertTrue(url.endswith("/sendMessage"))
+        self.assertEqual(json.loads(data), {"chat_id": "42", "text": "ALERT XRP/MXN up"})
+
+    def test_without_credentials_only_prints(self):
+        calls, out = [], []
+        n = pa.make_notifier({}, opener=self.rec_opener(calls), out=out.append)
+        n("hi"); self.assertEqual(calls, []); self.assertEqual(out, ["hi"])
+
+    def test_placeholder_values_count_as_not_configured(self):
+        self.assertIsNone(pa.telegram_credentials({"TELEGRAM_BOT_TOKEN": "PASTE_TOKEN", "TELEGRAM_CHAT_ID": "PASTE_ID"}))
+
+    def test_telegram_failure_is_logged_without_secret_and_does_not_crash(self):
+        def boom(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
+        n = pa.make_notifier({"TELEGRAM_BOT_TOKEN": self.SECRET, "TELEGRAM_CHAT_ID": "42"},
+                             opener=boom, out=lambda m: None)
+        with self.assertLogs("price_alerts", level="WARNING") as cm:
+            n("x")
+        self.assertNotIn(self.SECRET, "\n".join(cm.output))
+        self.assertNotIn("SECRET", "\n".join(cm.output))
+
+    def test_env_file_is_read(self):  # E3-US2
+        f = tempfile.NamedTemporaryFile("w", suffix=".env", delete=False)
+        f.write('# c\nTELEGRAM_BOT_TOKEN="abc:def"\nTELEGRAM_CHAT_ID=99\n'); f.close()
+        env = pa.load_env(Path(f.name))
+        self.assertEqual(pa.telegram_credentials(env), ("abc:def", "99"))
+
+    def test_find_chat_id(self):
+        reply = {"ok": True, "result": [{"message": {"chat": {"id": 7}}}, {"message": {"chat": {"id": 7}}}]}
+        self.assertEqual(pa.find_chat_ids("t", opener=self.rec_opener([], reply)), ["7"])
+
+    def test_repo_ignores_env_and_has_no_secret(self):
+        root = Path(__file__).resolve().parent.parent
+        self.assertIn(".env", (root / ".gitignore").read_text().splitlines())
+        self.assertNotIn("api.telegram.org/bot1", (root / "price_alerts.py").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

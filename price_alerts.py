@@ -2,12 +2,15 @@
 """Bitso Price Alerts: reads live prices from Bitso's public ticker.
 
 Stories: E1-US1 (read live price, no API key), E1-US2 (markets in config),
-E2-US1/US2/US3 (above/below target alerts, fired once per crossing).
+E2-US1/US2/US3 (above/below target alerts, fired once per crossing),
+E3-US1/US2 (Telegram delivery; secrets only in a local, git-ignored .env file).
 Uses only the Python standard library.
 
 Usage:
     python3 price_alerts.py --once          # print current prices and exit
     python3 price_alerts.py                 # live mode: check every poll_seconds (Ctrl+C to stop)
+    python3 price_alerts.py --find-chat-id  # after messaging your bot, shows your chat id
+    python3 price_alerts.py --telegram-test # sends a test message to your Telegram
     python3 price_alerts.py --config PATH   # use another config file
 """
 from __future__ import annotations
@@ -15,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 import time
 import urllib.error
@@ -63,6 +67,84 @@ def load_config(path: Path) -> dict:
             raise ConfigError(f"For '{book}', 'below' must be lower than 'above'")
         targets[book] = {k: float(v) for k, v in t.items()}
     return {"markets": markets, "poll_seconds": poll, "targets": targets}
+
+
+TELEGRAM_API = "https://api.telegram.org/bot{token}/{method}"
+
+
+def load_env(path: Path | None = None) -> dict:
+    """E3-US2: secrets come from a local .env file (git-ignored) or the environment."""
+    path = path or (_HERE / ".env")
+    values: dict[str, str] = {}
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                values[k.strip()] = v.strip().strip('"').strip("'")
+    for k in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"):
+        if os.environ.get(k):
+            values[k] = os.environ[k]
+    return values
+
+
+def telegram_credentials(env: dict):
+    """Return (token, chat_id) or None when Telegram is not configured."""
+    token, chat = env.get("TELEGRAM_BOT_TOKEN", ""), env.get("TELEGRAM_CHAT_ID", "")
+    if not token or not chat or token.startswith("PASTE_") or chat.startswith("PASTE_"):
+        return None
+    return token, chat
+
+
+def _telegram_call(token: str, method: str, payload: dict | None = None,
+                   opener=urllib.request.urlopen, timeout: float = 10) -> dict:
+    """Call Telegram. Errors never include the token (it is part of the URL)."""
+    url = TELEGRAM_API.format(token=token, method=method)
+    data = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(
+        url, data=data, headers={"Content-Type": "application/json", "User-Agent": "bitso-price-alerts/0.1"}
+    )
+    try:
+        with opener(req, timeout=timeout) as resp:
+            body = json.load(resp)
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"Telegram rejected the request (HTTP {exc.code}). Check token and chat id.") from None
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise RuntimeError(f"Could not reach Telegram ({type(exc).__name__}).") from None
+    if not body.get("ok"):
+        raise RuntimeError("Telegram returned an error. Check token and chat id.")
+    return body
+
+
+def send_telegram(token: str, chat_id: str, text: str, opener=urllib.request.urlopen) -> None:
+    """E3-US1: deliver an alert to Telegram."""
+    _telegram_call(token, "sendMessage", {"chat_id": chat_id, "text": text}, opener=opener)
+
+
+def find_chat_ids(token: str, opener=urllib.request.urlopen) -> list[str]:
+    """Helper for setup: list chat ids of people who messaged the bot."""
+    body = _telegram_call(token, "getUpdates", opener=opener)
+    ids = []
+    for upd in body.get("result", []):
+        chat = (upd.get("message") or {}).get("chat") or {}
+        if "id" in chat and str(chat["id"]) not in ids:
+            ids.append(str(chat["id"]))
+    return ids
+
+
+def make_notifier(env: dict, opener=urllib.request.urlopen, out=print):
+    """Print every alert; also send it to Telegram when configured.
+    A Telegram failure is logged and never stops the watcher."""
+    creds = telegram_credentials(env)
+
+    def notify(message: str) -> None:
+        out(message)
+        if creds:
+            try:
+                send_telegram(creds[0], creds[1], message, opener=opener)
+            except RuntimeError as exc:
+                log.warning("Telegram delivery failed: %s", exc)
+    return notify
 
 
 def fetch_price(book: str, timeout: float = 10, opener=urllib.request.urlopen) -> float:
@@ -131,12 +213,43 @@ def format_price(book: str, price: float | None) -> str:
     return f"{base}/{quote}: unavailable" if price is None else f"{base}/{quote}: {price:,.4f}"
 
 
+def telegram_setup_command(env: dict, args, opener=urllib.request.urlopen) -> int:
+    token = env.get("TELEGRAM_BOT_TOKEN", "")
+    if not token or token.startswith("PASTE_"):
+        print("Missing TELEGRAM_BOT_TOKEN. Put it in the .env file (see .env.example).", file=sys.stderr)
+        return 2
+    try:
+        if args.find_chat_id:
+            ids = find_chat_ids(token, opener=opener)
+            if not ids:
+                print("No messages found. Send 'hola' to your bot in Telegram, then run this again.")
+                return 1
+            print("Your chat id(s): " + ", ".join(ids))
+            print("Put the right one in .env as TELEGRAM_CHAT_ID.")
+            return 0
+        creds = telegram_credentials(env)
+        if creds is None:
+            print("Missing TELEGRAM_CHAT_ID. Run --find-chat-id first.", file=sys.stderr)
+            return 2
+        send_telegram(creds[0], creds[1], "Bitso Price Alerts: test message. Telegram is connected.", opener=opener)
+        print("Test message sent. Check Telegram.")
+        return 0
+    except RuntimeError as exc:
+        print(f"Telegram error: {exc}", file=sys.stderr)
+        return 1
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default=str(DEFAULT_CONFIG))
     ap.add_argument("--once", action="store_true", help="print current prices and exit")
+    ap.add_argument("--telegram-test", action="store_true", help="send a test message to Telegram")
+    ap.add_argument("--find-chat-id", action="store_true", help="show chat ids of people who messaged your bot")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    env = load_env()
+    if args.find_chat_id or args.telegram_test:
+        return telegram_setup_command(env, args)
     try:
         cfg = load_config(Path(args.config))
     except ConfigError as exc:
@@ -145,7 +258,9 @@ def main(argv=None) -> int:
     if not args.once:
         print(f"Watching {', '.join(cfg['markets'])} every {cfg['poll_seconds']}s. Ctrl+C to stop.")
         try:
-            run_live(cfg)
+            if telegram_credentials(env) is None:
+                print("Telegram is not configured: alerts will only show here.")
+            run_live(cfg, notify=make_notifier(env))
         except KeyboardInterrupt:
             print("\nStopped.")
         return 0
