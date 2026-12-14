@@ -2,6 +2,14 @@
 
 Each release maps to user stories in [docs/product/user-stories.md](docs/product/user-stories.md). The PRD and roadmap are updated after every release.
 
+## v0.5: Control by Telegram chat
+- **E6-US1** the bot serves only the owner's chat; other users are ignored without a reply, and messages sent while the watcher was off are skipped.
+- **E6-US2** `/precio`, `/estado` and `/ayuda` answer in chat.
+- **E6-US3** `/objetivo arriba|abajo N` and `/objetivo borrar ...` change targets from chat, validated and saved.
+- **E6-US4** `/intervalo N` changes the check interval (10 to 3600 s) and applies it immediately; replies and alerts are in Spanish.
+- **E6-US5** the "/" menu in Telegram lists the commands with Spanish descriptions, only in the owner's chat.
+- Tests: 43 passing.
+
 ## v0.4: Guided setup and background run
 - **E2-US4** `--setup` asks which market, rise/fall targets and check interval (default 30 s, minimum 10 s).
 - **E4** `./alerts start|stop|status|logs|now` runs the watcher in the background with macOS launchd: free, nothing to install, restarts on login.

@@ -26,7 +26,7 @@ I want to know when a cryptocurrency reaches certain prices on Bitso and be noti
 | Scalability | Effort to add a market | Config change only |
 
 ## 4. Scope
-**In (MVP):** XRP/MXN; above/below targets; Telegram delivery; local run on a Mac mini; public API only; English docs.
+**In (MVP):** XRP/MXN; above/below targets; Telegram delivery; runs on a local computer; public API only; English docs.
 **Out:** trading, authenticated Bitso access, paid services, mobile app, WebSocket.
 
 ## 5. Requirements

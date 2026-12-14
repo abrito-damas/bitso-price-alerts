@@ -13,7 +13,7 @@ Existing alerts exist in Bitso's app and in multi-exchange tools. Gaps to test: 
 Low-cost, low-risk product with a clear user job. As a portfolio piece it shows the full lifecycle on a small, shippable scope.
 
 ## 5. Constraints
-- Free tools only; runs on the owner's Mac mini; no paid subscription.
+- Free tools only; runs on the owner's local computer; no paid subscription.
 - Public Bitso API only (rate limits apply); no API keys.
 - Secrets (Telegram token, chat id) are never committed.
 - Everything documented in GitHub, in English.
