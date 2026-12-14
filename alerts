@@ -1,0 +1,66 @@
+#!/bin/bash
+# Run Bitso Price Alerts in the background on macOS (E4). Uses launchd, built into macOS: free, nothing to install.
+#   ./alerts start    start watching (and restart automatically if it stops or the Mac reboots)
+#   ./alerts stop     stop watching
+#   ./alerts status   is it running?
+#   ./alerts logs     last lines of the log (no secrets are written to it)
+#   ./alerts now      one-shot: print the current price(s) and exit
+set -u
+LABEL="com.bitso-price-alerts"
+DIR="$(cd "$(dirname "$0")" && pwd)"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+LOG="$DIR/alerts.log"
+PY="$(command -v python3)"
+UID_NUM="$(id -u)"
+
+case "${1:-}" in
+  start)
+    if launchctl print "gui/$UID_NUM/$LABEL" >/dev/null 2>&1; then
+      echo "Already running. Use: ./alerts status"; exit 0
+    fi
+    if [ ! -f "$DIR/config.json" ]; then
+      echo "No config.json yet. Run first: python3 price_alerts.py --setup"; exit 1
+    fi
+    mkdir -p "$HOME/Library/LaunchAgents"
+    cat > "$PLIST" <<PLISTEOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array><string>$PY</string><string>-u</string><string>$DIR/price_alerts.py</string></array>
+  <key>WorkingDirectory</key><string>$DIR</string>
+  <key>StandardOutPath</key><string>$LOG</string>
+  <key>StandardErrorPath</key><string>$LOG</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+</dict>
+</plist>
+PLISTEOF
+    launchctl bootstrap "gui/$UID_NUM" "$PLIST" && echo "Started. Check with: ./alerts status"
+    ;;
+  stop)
+    if launchctl bootout "gui/$UID_NUM/$LABEL" 2>/dev/null; then
+      rm -f "$PLIST"; echo "Stopped."
+    else
+      rm -f "$PLIST"; echo "It was not running."
+    fi
+    ;;
+  status)
+    if launchctl print "gui/$UID_NUM/$LABEL" >/dev/null 2>&1; then
+      echo "Running."; launchctl print "gui/$UID_NUM/$LABEL" | grep -E "^\s*(state|pid|last exit code) =" || true
+    else
+      echo "Not running."
+    fi
+    ;;
+  logs)
+    tail -n 30 "$LOG" 2>/dev/null || echo "No log yet."
+    ;;
+  now)
+    exec "$PY" "$DIR/price_alerts.py" --once
+    ;;
+  *)
+    echo "Usage: ./alerts start | stop | status | logs | now"; exit 2
+    ;;
+esac

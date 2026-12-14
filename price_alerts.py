@@ -11,6 +11,7 @@ Usage:
     python3 price_alerts.py                 # live mode: check every poll_seconds (Ctrl+C to stop)
     python3 price_alerts.py --find-chat-id  # after messaging your bot, shows your chat id
     python3 price_alerts.py --telegram-test # sends a test message to your Telegram
+    python3 price_alerts.py --setup         # guided questions: market, targets, check interval
     python3 price_alerts.py --config PATH   # use another config file
 """
 from __future__ import annotations
@@ -213,6 +214,65 @@ def format_price(book: str, price: float | None) -> str:
     return f"{base}/{quote}: unavailable" if price is None else f"{base}/{quote}: {price:,.4f}"
 
 
+def _ask(prompt: str, default, parse, input_fn, out) -> object:
+    """Ask until the answer is valid. Empty answer keeps the default."""
+    while True:
+        raw = input_fn(f"{prompt} [{default if default is not None else 'skip'}]: ").strip()
+        if not raw:
+            return default
+        try:
+            return parse(raw)
+        except ValueError as exc:
+            out(f"  {exc}")
+
+
+def _parse_market(raw: str) -> str:
+    raw = raw.lower().strip()
+    if len(raw.split("_")) != 2 or not all(raw.split("_")):
+        raise ValueError("Use a Bitso book like xrp_mxn")
+    return raw
+
+
+def _parse_price(raw: str) -> float:
+    try:
+        value = float(raw.replace(",", ""))
+    except ValueError:
+        raise ValueError("Please type a number, for example 18.5") from None
+    if value <= 0:
+        raise ValueError("The price must be greater than zero")
+    return value
+
+
+def _parse_seconds(raw: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError("Please type whole seconds, for example 30") from None
+    if value < 10:
+        raise ValueError("Minimum is 10 seconds, to respect Bitso's rate limit")
+    return value
+
+
+def run_setup(path: Path, input_fn=input, out=print) -> dict:
+    """E2-US4: ask the user how they want to be notified and save config.json."""
+    out("Bitso Price Alerts setup. Press Enter to keep the value shown in brackets.")
+    market = _ask("Market to watch", "xrp_mxn", _parse_market, input_fn, out)
+    above = _ask("Alert when the price RISES to (price, or Enter to skip)", None, _parse_price, input_fn, out)
+    below = _ask("Alert when the price FALLS to (price, or Enter to skip)", None, _parse_price, input_fn, out)
+    while above is not None and below is not None and below >= above:
+        out("  The 'falls to' price must be lower than the 'rises to' price. Try again.")
+        below = _ask("Alert when the price FALLS to (price, or Enter to skip)", None, _parse_price, input_fn, out)
+    seconds = _ask("Check every how many seconds", 30, _parse_seconds, input_fn, out)
+    targets = {k: v for k, v in (("above", above), ("below", below)) if v is not None}
+    cfg = {"markets": [market], "poll_seconds": seconds}
+    if targets:
+        cfg["targets"] = {market: targets}
+    Path(path).write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    load_config(Path(path))  # final safety check
+    out(f"Saved {path}. Start watching with: python3 price_alerts.py")
+    return cfg
+
+
 def telegram_setup_command(env: dict, args, opener=urllib.request.urlopen) -> int:
     token = env.get("TELEGRAM_BOT_TOKEN", "")
     if not token or token.startswith("PASTE_"):
@@ -244,9 +304,13 @@ def main(argv=None) -> int:
     ap.add_argument("--config", default=str(DEFAULT_CONFIG))
     ap.add_argument("--once", action="store_true", help="print current prices and exit")
     ap.add_argument("--telegram-test", action="store_true", help="send a test message to Telegram")
+    ap.add_argument("--setup", action="store_true", help="answer a few questions and save config.json")
     ap.add_argument("--find-chat-id", action="store_true", help="show chat ids of people who messaged your bot")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    if args.setup:
+        run_setup(_HERE / "config.json")
+        return 0
     env = load_env()
     if args.find_chat_id or args.telegram_test:
         return telegram_setup_command(env, args)

@@ -150,5 +150,32 @@ class E3(unittest.TestCase):
         self.assertNotIn("api.telegram.org/bot1", (root / "price_alerts.py").read_text())
 
 
+class E2US4(unittest.TestCase):
+    def run_setup(self, answers):
+        it = iter(answers); out = []
+        path = Path(tempfile.mkdtemp()) / "config.json"
+        cfg = pa.run_setup(path, input_fn=lambda prompt: next(it), out=out.append)
+        return cfg, path, out
+
+    def test_setup_saves_choices_and_config_loads(self):
+        cfg, path, _ = self.run_setup(["", "18", "12", "45"])
+        loaded = pa.load_config(path)
+        self.assertEqual(loaded["poll_seconds"], 45)
+        self.assertEqual(loaded["targets"]["xrp_mxn"], {"above": 18.0, "below": 12.0})
+
+    def test_setup_defaults(self):
+        cfg, path, _ = self.run_setup(["", "", "", ""])
+        self.assertEqual(pa.load_config(path)["poll_seconds"], 30)
+
+    def test_setup_rejects_interval_below_minimum_and_asks_again(self):
+        cfg, path, out = self.run_setup(["", "", "", "5", "20"])
+        self.assertEqual(pa.load_config(path)["poll_seconds"], 20)
+        self.assertTrue(any("Minimum is 10" in m for m in out))
+
+    def test_setup_requires_below_lower_than_above(self):
+        cfg, path, out = self.run_setup(["", "18", "20", "10", ""])
+        self.assertEqual(pa.load_config(path)["targets"]["xrp_mxn"]["below"], 10.0)
+
+
 if __name__ == "__main__":
     unittest.main()

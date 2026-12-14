@@ -3,3 +3,4 @@ config.local.*
 __pycache__/
 .DS_Store
 config.json
+alerts.log
