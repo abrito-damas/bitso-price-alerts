@@ -50,4 +50,6 @@ macOS, Python 3 (standard library only), a free Telegram bot.
 No credentials for Bitso are used. Secrets are never committed or printed. The service only reads public prices.
 
 ## Roadmap
+![Product roadmap](docs/product/roadmap.png)
+
 See [docs/product/roadmap.md](docs/product/roadmap.md). Next: on-request execution by an AI assistant, more markets.
