@@ -187,8 +187,8 @@ def check_targets(book: str, price: float, targets: dict, fired: set) -> list[st
         key = (book, kind)
         if crossed and key not in fired:
             fired.add(key)
-            verb = "rose to" if kind == "above" else "fell to"
-            alerts.append(f"{format_price(book, price)}: {verb} your {kind} target {t[kind]:,.4f}")
+            label = "subida" if kind == "above" else "bajada"
+            alerts.append(f"{format_price(book, price)}. Alcanzó tu objetivo de {label}: {t[kind]:,.4f}")
         elif not crossed:
             fired.discard(key)
     return alerts
@@ -203,7 +203,7 @@ def run_live(cfg: dict, notify=print, fetch=fetch_price, sleep=time.sleep, max_c
         for book, price in prices.items():
             if price is not None:
                 for msg in check_targets(book, price, cfg["targets"], fired):
-                    notify(f"ALERT {msg}")
+                    notify(f"ALERTA {msg}")
         cycles += 1
         if max_cycles is None or cycles < max_cycles:
             sleep(cfg["poll_seconds"])
@@ -291,12 +291,194 @@ def telegram_setup_command(env: dict, args, opener=urllib.request.urlopen) -> in
         if creds is None:
             print("Missing TELEGRAM_CHAT_ID. Run --find-chat-id first.", file=sys.stderr)
             return 2
-        send_telegram(creds[0], creds[1], "Bitso Price Alerts: test message. Telegram is connected.", opener=opener)
+        send_telegram(creds[0], creds[1], "Bitso Price Alerts: mensaje de prueba. Telegram está conectado.", opener=opener)
         print("Test message sent. Check Telegram.")
         return 0
     except RuntimeError as exc:
         print(f"Telegram error: {exc}", file=sys.stderr)
         return 1
+
+
+BOT_HELP = (
+    "Comandos:\n"
+    "/precio - precio actual\n"
+    "/estado - qué vigilo y tus objetivos\n"
+    "/objetivo arriba 18 - te aviso cuando el precio suba a 18\n"
+    "/objetivo abajo 12 - te aviso cuando el precio baje a 12\n"
+    "/objetivo borrar arriba (o abajo) - quita un objetivo\n"
+    "/intervalo 60 - cada cuántos segundos reviso (de 10 a 3600)\n"
+    "/ayuda - esta lista"
+)
+_KINDS = {"arriba": "above", "above": "above", "sube": "above",
+          "abajo": "below", "below": "below", "baja": "below"}
+
+
+def save_config(path: Path, cfg: dict) -> None:
+    """Persist the current settings so chat changes survive a restart."""
+    out = {"markets": cfg["markets"], "poll_seconds": cfg["poll_seconds"]}
+    if cfg.get("targets"):
+        out["targets"] = cfg["targets"]
+    Path(path).write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
+
+
+def _status_text(cfg: dict) -> str:
+    lines = [f"Vigilando cada {cfg['poll_seconds']} segundos."]
+    for book in cfg["markets"]:
+        t = cfg["targets"].get(book, {})
+        up = f"{t['above']:,.4f}" if "above" in t else "ninguno"
+        down = f"{t['below']:,.4f}" if "below" in t else "ninguno"
+        lines.append(f"{format_price(book, None).split(':')[0]}: sube a {up}, baja a {down}")
+    return "\n".join(lines)
+
+
+def _objective_command(args: list, cfg: dict, path: Path, fired: set) -> str:
+    if len(args) < 2:
+        return "Usa: /objetivo arriba 18 | /objetivo abajo 12 | /objetivo borrar arriba"
+    delete = args[0].lower() in ("borrar", "delete")
+    kind = _KINDS.get(args[1 if delete else 0].lower())
+    if kind is None:
+        return "Usa 'arriba' (sube a) o 'abajo' (baja a)."
+    market = cfg["markets"][0]
+    rest = args[2:] if delete else args[1:]
+    if not delete:
+        try:
+            value = _parse_price(rest[0])
+        except (ValueError, IndexError):
+            return "Necesito un precio válido, mayor a cero. Ejemplo: /objetivo arriba 18"
+        rest = rest[1:]
+    if rest:
+        if rest[0].lower() not in cfg["markets"]:
+            return f"Mercado desconocido. Vigilo: {', '.join(cfg['markets'])}"
+        market = rest[0].lower()
+    targets = cfg["targets"].setdefault(market, {})
+    if delete:
+        targets.pop(kind, None)
+        msg = f"Quité el objetivo de {'subida' if kind == 'above' else 'bajada'}."
+    else:
+        other = targets.get("below" if kind == "above" else "above")
+        if other is not None and ((kind == "above" and value <= other) or (kind == "below" and value >= other)):
+            return "El precio de bajada debe ser menor que el de subida. No cambié nada."
+        targets[kind] = value
+        msg = f"Listo. Te aviso cuando el precio {'suba' if kind == 'above' else 'baje'} a {value:,.4f}."
+    if not targets:
+        cfg["targets"].pop(market, None)
+    fired.discard((market, kind))
+    save_config(path, cfg)
+    return msg + "\n" + _status_text(cfg)
+
+
+def _interval_command(args: list, cfg: dict, path: Path) -> str:
+    """E6-US4: change how often prices are checked, from chat."""
+    if not args:
+        return f"Reviso cada {cfg['poll_seconds']} segundos. Para cambiarlo: /intervalo 60 (de 10 a 3600)."
+    try:
+        seconds = int(args[0])
+    except ValueError:
+        return "Escribe los segundos como número entero. Ejemplo: /intervalo 60"
+    if seconds < 10 or seconds > 3600:
+        return "El intervalo debe estar entre 10 y 3600 segundos. No cambié nada."
+    cfg["poll_seconds"] = seconds
+    save_config(path, cfg)
+    return f"Listo. Revisaré el precio cada {seconds} segundos."
+
+
+def handle_command(text: str, cfg: dict, get_prices, path: Path, fired: set):
+    """E6: turn a chat message into a reply. Returns None for non-commands."""
+    parts = text.strip().split()
+    if not parts or not parts[0].startswith("/"):
+        return None
+    cmd = parts[0].split("@")[0].lower()
+    if cmd in ("/start", "/ayuda", "/help"):
+        return BOT_HELP
+    if cmd in ("/precio", "/price"):
+        return "\n".join(format_price(b, pr) for b, pr in get_prices().items())
+    if cmd in ("/estado", "/status"):
+        return _status_text(cfg)
+    if cmd in ("/intervalo", "/interval"):
+        return _interval_command(parts[1:], cfg, path)
+    if cmd == "/objetivo":
+        return _objective_command(parts[1:], cfg, path, fired)
+    return "No conozco ese comando.\n" + BOT_HELP
+
+
+def get_updates(token: str, offset: int | None, opener=urllib.request.urlopen) -> list:
+    payload = {"timeout": 0}
+    if offset:
+        payload["offset"] = offset
+    return _telegram_call(token, "getUpdates", payload, opener=opener).get("result", [])
+
+
+def initial_offset(token: str, opener=urllib.request.urlopen) -> int:
+    """Skip messages sent while the watcher was off, so old commands never run late."""
+    updates = get_updates(token, None, opener=opener)
+    return max((u["update_id"] for u in updates), default=-1) + 1
+
+
+def poll_messages(token: str, allowed_chat: str, offset: int, opener=urllib.request.urlopen):
+    """Return (new_offset, texts). Messages from any chat other than the allowed one are dropped silently."""
+    new_offset, texts = offset, []
+    for upd in get_updates(token, offset, opener=opener):
+        new_offset = max(new_offset, upd["update_id"] + 1)
+        msg = upd.get("message") or {}
+        chat = str((msg.get("chat") or {}).get("id", ""))
+        if chat == str(allowed_chat) and msg.get("text"):
+            texts.append(msg["text"])
+    return new_offset, texts
+
+
+BOT_MENU = [
+    ("precio", "Ver el precio actual"),
+    ("estado", "Ver qué vigilo y tus objetivos"),
+    ("objetivo", "Cambiar un objetivo: /objetivo arriba 18"),
+    ("intervalo", "Cambiar cada cuántos segundos reviso"),
+    ("ayuda", "Ver todos los comandos"),
+]
+
+
+def set_bot_commands(token: str, chat_id: str, opener=urllib.request.urlopen) -> None:
+    """E6-US5: fill the '/' menu in Telegram, visible only in the owner's chat."""
+    scope = {"type": "chat", "chat_id": int(chat_id) if str(chat_id).lstrip("-").isdigit() else chat_id}
+    payload = {"commands": [{"command": c, "description": d} for c, d in BOT_MENU], "scope": scope}
+    _telegram_call(token, "setMyCommands", payload, opener=opener)
+
+
+def run_bot(cfg: dict, env: dict, cfg_path: Path, notify, fetch=fetch_price, sleep=time.sleep,
+            now=time.monotonic, opener=urllib.request.urlopen, max_loops=None, tick: float = 3) -> None:
+    """Watch prices and answer chat commands from the owner only (allow-list = TELEGRAM_CHAT_ID)."""
+    token, chat = telegram_credentials(env)
+    fired: set = set()
+    offset = None  # unknown until we can safely skip any backlog
+    last_check, next_check, loops, failing = 0.0, 0.0, 0, False
+    while max_loops is None or loops < max_loops:
+        t = now()
+        if t >= next_check:
+            for book, price in read_prices(cfg["markets"], fetch=fetch).items():
+                if price is not None:
+                    for msg in check_targets(book, price, cfg["targets"], fired):
+                        notify(f"ALERTA {msg}")
+            last_check = t
+            next_check = t + cfg["poll_seconds"]
+        try:
+            if offset is None:
+                offset, texts = initial_offset(token, opener=opener), []
+            else:
+                offset, texts = poll_messages(token, chat, offset, opener=opener)
+            failing = False
+        except RuntimeError as exc:
+            if not failing:
+                log.warning("Could not read Telegram messages: %s", exc)
+            failing, texts = True, []
+        for text in texts:
+            reply = handle_command(text, cfg, lambda: read_prices(cfg["markets"], fetch=fetch), cfg_path, fired)
+            if reply:
+                try:
+                    send_telegram(token, chat, reply, opener=opener)
+                except RuntimeError as exc:
+                    log.warning("Telegram reply failed: %s", exc)
+        next_check = last_check + cfg["poll_seconds"]  # a new /intervalo applies right away
+        loops += 1
+        if max_loops is None or loops < max_loops:
+            sleep(tick)
 
 
 def main(argv=None) -> int:
@@ -324,7 +506,16 @@ def main(argv=None) -> int:
         try:
             if telegram_credentials(env) is None:
                 print("Telegram is not configured: alerts will only show here.")
-            run_live(cfg, notify=make_notifier(env))
+            notifier = make_notifier(env)
+            if telegram_credentials(env):
+                print("Telegram commands enabled for your chat only. Send /ayuda to your bot.")
+                try:
+                    set_bot_commands(*telegram_credentials(env))
+                except RuntimeError as exc:
+                    log.warning("Could not set the Telegram menu: %s", exc)
+                run_bot(cfg, env, Path(args.config), notifier)
+            else:
+                run_live(cfg, notify=notifier)
         except KeyboardInterrupt:
             print("\nStopped.")
         return 0

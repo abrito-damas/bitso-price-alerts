@@ -177,5 +177,180 @@ class E2US4(unittest.TestCase):
         self.assertEqual(pa.load_config(path)["targets"]["xrp_mxn"]["below"], 10.0)
 
 
+class E6(unittest.TestCase):
+    OWNER, STRANGER = "42", "666"
+
+    def cfg(self):
+        return {"markets": ["xrp_mxn"], "poll_seconds": 30, "targets": {"xrp_mxn": {"above": 18.0, "below": 12.0}}}
+
+    def cmd(self, text, cfg=None, fired=None):
+        cfg = cfg or self.cfg()
+        path = Path(tempfile.mkdtemp()) / "config.json"
+        reply = pa.handle_command(text, cfg, lambda: {"xrp_mxn": 15.5}, path, fired if fired is not None else set())
+        return reply, cfg, path
+
+    def test_price_command(self):
+        self.assertEqual(self.cmd("/precio")[0], "XRP/MXN: 15.5000")
+
+    def test_status_command_lists_targets(self):
+        reply = self.cmd("/estado")[0]
+        self.assertIn("18.0000", reply); self.assertIn("12.0000", reply)
+
+    def test_set_target_changes_config_and_saves_file(self):
+        reply, cfg, path = self.cmd("/objetivo arriba 20")
+        self.assertEqual(cfg["targets"]["xrp_mxn"]["above"], 20.0)
+        self.assertEqual(json.loads(path.read_text())["targets"]["xrp_mxn"]["above"], 20.0)
+        self.assertIn("20.0000", reply)
+
+    def test_set_target_rearms_alert(self):
+        fired = {("xrp_mxn", "above")}
+        self.cmd("/objetivo arriba 25", fired=fired)
+        self.assertNotIn(("xrp_mxn", "above"), fired)
+
+    def test_rejects_inverted_targets_without_changing_anything(self):
+        reply, cfg, path = self.cmd("/objetivo abajo 19")
+        self.assertEqual(cfg["targets"]["xrp_mxn"]["below"], 12.0)
+        self.assertFalse(path.exists())
+        self.assertIn("No cambié nada", reply)
+
+    def test_rejects_bad_numbers(self):
+        for bad in ("/objetivo arriba abc", "/objetivo arriba -3", "/objetivo arriba", "/objetivo"):
+            reply, cfg, _ = self.cmd(bad)
+            self.assertEqual(cfg["targets"]["xrp_mxn"]["above"], 18.0)
+
+    def test_delete_target(self):
+        reply, cfg, _ = self.cmd("/objetivo borrar abajo")
+        self.assertNotIn("below", cfg["targets"]["xrp_mxn"])
+
+    def test_non_commands_are_ignored(self):
+        self.assertIsNone(self.cmd("hola")[0])
+
+    def test_unknown_command_shows_help(self):
+        self.assertIn("/ayuda", self.cmd("/foo")[0])
+
+    def test_stranger_is_ignored_and_owner_is_served(self):
+        updates = {"ok": True, "result": [
+            {"update_id": 1, "message": {"chat": {"id": 666}, "text": "/objetivo arriba 1"}},
+            {"update_id": 2, "message": {"chat": {"id": 42}, "text": "/precio"}}]}
+        op = lambda req, timeout=None: FakeResp(json.dumps(updates).encode())
+        offset, texts = pa.poll_messages("t", self.OWNER, 0, opener=op)
+        self.assertEqual(texts, ["/precio"]); self.assertEqual(offset, 3)
+
+    def test_backlog_is_skipped_at_startup(self):
+        updates = {"ok": True, "result": [{"update_id": 9, "message": {"chat": {"id": 42}, "text": "/objetivo arriba 1"}}]}
+        op = lambda req, timeout=None: FakeResp(json.dumps(updates).encode())
+        self.assertEqual(pa.initial_offset("t", opener=op), 10)
+
+    def test_bot_loop_answers_owner_only_and_never_replies_to_strangers(self):
+        sent, cfg = [], self.cfg()
+        stage = {"n": 0}
+        def op(req, timeout=None):
+            if req.full_url.endswith("/sendMessage"):
+                sent.append(json.loads(req.data)); return FakeResp(b'{"ok": true}')
+            stage["n"] += 1
+            if stage["n"] == 1:  # initial offset: old backlog
+                res = [{"update_id": 1, "message": {"chat": {"id": 42}, "text": "/objetivo arriba 1"}}]
+            elif stage["n"] == 2:
+                res = [{"update_id": 2, "message": {"chat": {"id": 666}, "text": "/precio"}},
+                       {"update_id": 3, "message": {"chat": {"id": 42}, "text": "/precio"}}]
+            else:
+                res = []
+            return FakeResp(json.dumps({"ok": True, "result": res}).encode())
+        path = Path(tempfile.mkdtemp()) / "config.json"
+        pa.run_bot(cfg, {"TELEGRAM_BOT_TOKEN": "t:k", "TELEGRAM_CHAT_ID": "42"}, path, notify=lambda m: None,
+                   fetch=lambda b: 15.5, sleep=lambda s: None, now=lambda: 0.0, opener=op, max_loops=3)
+        self.assertEqual([m["chat_id"] for m in sent], ["42"])
+        self.assertEqual(sent[0]["text"], "XRP/MXN: 15.5000")
+        self.assertEqual(cfg["targets"]["xrp_mxn"]["above"], 18.0)  # old backlog command never ran
+
+
+class E6Startup(unittest.TestCase):
+    def test_old_commands_never_run_if_telegram_is_down_at_startup(self):
+        cfg = {"markets": ["xrp_mxn"], "poll_seconds": 30, "targets": {"xrp_mxn": {"above": 18.0}}}
+        sent, stage = [], {"n": 0}
+        def op(req, timeout=None):
+            if req.full_url.endswith("/sendMessage"):
+                sent.append(json.loads(req.data)); return FakeResp(b'{"ok": true}')
+            stage["n"] += 1
+            if stage["n"] == 1:
+                raise urllib.error.URLError("offline")
+            res = [{"update_id": 5, "message": {"chat": {"id": 42}, "text": "/objetivo arriba 1"}}]
+            return FakeResp(json.dumps({"ok": True, "result": res if stage["n"] == 2 else []}).encode())
+        path = Path(tempfile.mkdtemp()) / "config.json"
+        with self.assertLogs("price_alerts", level="WARNING"):
+            pa.run_bot(cfg, {"TELEGRAM_BOT_TOKEN": "t:k", "TELEGRAM_CHAT_ID": "42"}, path, notify=lambda m: None,
+                       fetch=lambda b: 15.5, sleep=lambda s: None, now=lambda: 0.0, opener=op, max_loops=3)
+        self.assertEqual(cfg["targets"]["xrp_mxn"]["above"], 18.0)
+        self.assertEqual(sent, [])
+
+
+class E6US4(unittest.TestCase):
+    def run_cmd(self, text):
+        cfg = {"markets": ["xrp_mxn"], "poll_seconds": 30, "targets": {}}
+        path = Path(tempfile.mkdtemp()) / "config.json"
+        return pa.handle_command(text, cfg, lambda: {}, path, set()), cfg, path
+
+    def test_help_is_in_spanish_and_lists_interval(self):
+        reply = self.run_cmd("/ayuda")[0]
+        self.assertIn("Comandos", reply); self.assertIn("/intervalo", reply)
+
+    def test_interval_changes_and_saves(self):
+        reply, cfg, path = self.run_cmd("/intervalo 60")
+        self.assertEqual(cfg["poll_seconds"], 60)
+        self.assertEqual(json.loads(path.read_text())["poll_seconds"], 60)
+        self.assertIn("60", reply)
+
+    def test_interval_rejects_out_of_range_and_garbage(self):
+        for bad in ("/intervalo 5", "/intervalo 99999", "/intervalo abc"):
+            reply, cfg, path = self.run_cmd(bad)
+            self.assertEqual(cfg["poll_seconds"], 30)
+            self.assertFalse(path.exists())
+
+    def test_interval_without_number_shows_current(self):
+        self.assertIn("30", self.run_cmd("/intervalo")[0])
+
+    def test_alert_text_is_in_spanish(self):
+        msg = pa.check_targets("xrp_mxn", 20, {"xrp_mxn": {"above": 18.0}}, set())[0]
+        self.assertIn("Alcanzó tu objetivo de subida", msg)
+
+    def test_new_interval_applies_to_next_check(self):
+        cfg = {"markets": ["xrp_mxn"], "poll_seconds": 300, "targets": {}}
+        calls, clock, stage = [], {"t": 0.0}, {"n": 0}
+        def op(req, timeout=None):
+            if req.full_url.endswith("/sendMessage"):
+                return FakeResp(b'{"ok": true}')
+            stage["n"] += 1
+            res = [{"update_id": 2, "message": {"chat": {"id": 42}, "text": "/intervalo 10"}}] if stage["n"] == 2 else []
+            return FakeResp(json.dumps({"ok": True, "result": res}).encode())
+        def sleep(s): clock["t"] += 20
+        path = Path(tempfile.mkdtemp()) / "config.json"
+        pa.run_bot(cfg, {"TELEGRAM_BOT_TOKEN": "t:k", "TELEGRAM_CHAT_ID": "42"}, path, notify=lambda m: None,
+                   fetch=lambda b: calls.append(1) or 15.5, sleep=sleep, now=lambda: clock["t"], opener=op, max_loops=4)
+        self.assertEqual(cfg["poll_seconds"], 10)
+        self.assertGreaterEqual(len(calls), 2)  # with the old 300 s it would have checked only once
+
+
+class E6US5(unittest.TestCase):
+    def test_menu_is_sent_in_spanish_only_for_the_owner_chat(self):
+        calls = []
+        def op(req, timeout=None):
+            calls.append((req.full_url, json.loads(req.data)))
+            return FakeResp(b'{"ok": true, "result": true}')
+        pa.set_bot_commands("t:k", "42", opener=op)
+        url, payload = calls[0]
+        self.assertTrue(url.endswith("/setMyCommands"))
+        self.assertEqual(payload["scope"], {"type": "chat", "chat_id": 42})
+        names = [c["command"] for c in payload["commands"]]
+        self.assertEqual(names, ["precio", "estado", "objetivo", "intervalo", "ayuda"])
+        self.assertTrue(all(c["description"] for c in payload["commands"]))
+
+    def test_menu_failure_raises_without_exposing_the_token(self):
+        def boom(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
+        with self.assertRaises(RuntimeError) as cm:
+            pa.set_bot_commands("123:SECRET", "42", opener=boom)
+        self.assertNotIn("SECRET", str(cm.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

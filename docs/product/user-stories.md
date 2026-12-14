@@ -37,3 +37,31 @@
 
 ## Epic E5: Documentation and lifecycle
 **E5-US1 (Must)** As a portfolio author, I want PRD, roadmap and stories versioned in GitHub, so that the process is visible.
+
+## Epic E6: Control by Telegram chat
+**E6-US1 (Must)** As the owner, I want only my own chat to control the bot, so that no one else can read my prices or change my targets.
+- Given a message from a chat that is not my configured chat id, when the bot reads it, then it is ignored with no reply and no change.
+- Given a message from my chat, when the bot reads it, then it is processed.
+- Given messages sent while the watcher was off, when it starts, then they are skipped and never executed late.
+
+**E6-US2 (Must)** As the owner, I want to ask for the price and status in chat, so that I do not need the terminal.
+- Given /precio, when I send it, then I receive the current price of each market.
+- Given /estado, when I send it, then I receive the interval and my rise/fall targets.
+- Given /ayuda, when I send it, then I receive the list of commands.
+
+**E6-US3 (Must)** As the owner, I want to set or remove targets from chat, so that I can adjust alerts anywhere.
+- Given /objetivo arriba 18 or /objetivo abajo 12, when I send it, then the target is saved, the alert re-arms and I receive a confirmation.
+- Given a 'falls to' price not lower than the 'rises to' price, when I send it, then nothing changes and I am told why.
+- Given an invalid number, when I send it, then nothing changes and I am told how to type it.
+- Given /objetivo borrar arriba (or abajo), when I send it, then that target is removed.
+
+**E6-US4 (Must)** As the owner, I want to change how often prices are checked from chat, and to get the bot's answers in Spanish, so that I can tune it without the terminal.
+- Given /intervalo 60, when I send it, then the interval is saved, it applies to the next check and I receive a confirmation.
+- Given a value below 10 or above 3600 seconds, or not a number, when I send it, then nothing changes and I am told why.
+- Given /intervalo with no number, when I send it, then I am told the current interval.
+- Given any bot reply, alert or help text, when I read it, then it is in Spanish (repository documentation stays in English).
+
+**E6-US5 (Should)** As the owner, I want the "/" menu in Telegram to list the commands with a short description in Spanish, so that I do not need to remember them.
+- Given the watcher starts, when Telegram is reachable, then the "/" menu in my chat shows /precio, /estado, /objetivo, /intervalo and /ayuda with their descriptions.
+- Given Telegram is not reachable at startup, when the menu cannot be set, then a warning is logged and the watcher keeps running.
+- Given another user opens the bot, when they type "/", then they do not see my menu.
