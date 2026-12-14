@@ -59,5 +59,43 @@ class E1US2(unittest.TestCase):
             pa.load_config(Path("/nonexistent/config.json"))
 
 
+class E2(unittest.TestCase):
+    T = {"xrp_mxn": {"above": 18.0, "below": 12.0}}
+
+    def test_above_target_alerts(self):  # E2-US1
+        self.assertEqual(len(pa.check_targets("xrp_mxn", 18.0, self.T, set())), 1)
+        self.assertEqual(pa.check_targets("xrp_mxn", 17.9, self.T, set()), [])
+
+    def test_below_target_alerts(self):  # E2-US2
+        self.assertEqual(len(pa.check_targets("xrp_mxn", 12.0, self.T, set())), 1)
+        self.assertEqual(pa.check_targets("xrp_mxn", 12.1, self.T, set()), [])
+
+    def test_no_duplicates_and_rearm(self):  # E2-US3
+        fired = set()
+        self.assertEqual(len(pa.check_targets("xrp_mxn", 19, self.T, fired)), 1)
+        self.assertEqual(pa.check_targets("xrp_mxn", 20, self.T, fired), [])
+        pa.check_targets("xrp_mxn", 15, self.T, fired)  # back in range
+        self.assertEqual(len(pa.check_targets("xrp_mxn", 19, self.T, fired)), 1)
+
+    def test_live_loop_notifies_once(self):
+        seq = iter([15, 19, 20, 15, 19])
+        out = []
+        cfg = {"markets": ["xrp_mxn"], "poll_seconds": 30, "targets": self.T}
+        pa.run_live(cfg, notify=out.append, fetch=lambda b: next(seq), sleep=lambda s: None, max_cycles=5)
+        self.assertEqual(len(out), 2)
+
+    def test_config_targets_validation(self):
+        f = E1US2().cfg
+        c = pa.load_config(f('{"markets":["xrp_mxn"],"targets":{"xrp_mxn":{"above":18,"below":12}}}'))
+        self.assertEqual(c["targets"]["xrp_mxn"]["above"], 18.0)
+        self.assertEqual(c["poll_seconds"], 30)
+        for bad in ('{"markets":["xrp_mxn"],"targets":{"btc_mxn":{"above":1}}}',
+                    '{"markets":["xrp_mxn"],"targets":{"xrp_mxn":{"above":5,"below":9}}}',
+                    '{"markets":["xrp_mxn"],"targets":{"xrp_mxn":{"foo":5}}}',
+                    '{"markets":["xrp_mxn"],"poll_seconds":1}'):
+            with self.assertRaises(pa.ConfigError):
+                pa.load_config(f(bad))
+
+
 if __name__ == "__main__":
     unittest.main()

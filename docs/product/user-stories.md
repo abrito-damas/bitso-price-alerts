@@ -17,6 +17,12 @@
 **E2-US3 (Must)** As a holder, I want no duplicate alerts, so that I am not spammed.
 - Given an alert was sent, when the price stays beyond X, then nothing is sent until it returns and crosses again.
 
+**E2-US4 (Should)** As a holder, I want to choose how often the service checks prices, so that I balance speed against noise and API usage.
+- Given I am setting up the service, when it starts, then it asks me how often to check (default 30 s, minimum 10 s) and saves my choice.
+- Given a value below the minimum, when I enter it, then it is rejected with a clear explanation.
+- Given a saved choice, when I edit the config, then the new interval applies on the next start.
+- _Status: the config already supports `poll_seconds` (E2 build); the setup question is planned for the first-run setup flow._
+
 ## Epic E3: Telegram delivery
 **E3-US1 (Must)** As a holder, I want alerts in Telegram, so that I see them on my phone.
 - Given a crossing, when the alert fires, then a message shows market, price, target and direction.

@@ -1,3 +1,7 @@
 {
-  "markets": ["xrp_mxn"]
+  "markets": ["xrp_mxn"],
+  "poll_seconds": 30,
+  "targets": {
+    "xrp_mxn": { "above": 18, "below": 12 }
+  }
 }
